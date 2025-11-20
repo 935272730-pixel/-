@@ -49,60 +49,85 @@ const App: React.FC = () => {
     type: 'success'
   });
 
-  // Check for timer completion and auto-switch phases
+  // Track milestones to prevent duplicate notifications
+  const [milestones, setMilestones] = useState({
+    halfway: false,
+    lastHour: false
+  });
+
+  // Request Notification Permission on mount
+  useEffect(() => {
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission();
+    }
+  }, []);
+
+  // Reset milestones when a new phase starts (startTime changes)
+  useEffect(() => {
+    setMilestones({ halfway: false, lastHour: false });
+  }, [fastingState.startTime]);
+
+  const sendSystemNotification = (title: string, body: string) => {
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(title, { body, icon: '/favicon.ico' });
+      } catch (e) {
+        console.error("Notification failed", e);
+      }
+    }
+  };
+
+  // Check for timer completion, milestones, and auto-switch phases
   useEffect(() => {
     if (!fastingState.startTime || !fastingState.endTime) return;
 
     const checkTimer = setInterval(() => {
       const now = Date.now();
-      
-      if (now >= fastingState.endTime!) {
-        const isFastingPhase = fastingState.status === FastingStatus.FASTING;
-        const finishTime = fastingState.endTime!;
+      const startTime = fastingState.startTime!;
+      const endTime = fastingState.endTime!;
+      const totalDuration = endTime - startTime;
+      const elapsed = now - startTime;
+      const remaining = endTime - now;
+      const isFasting = fastingState.status === FastingStatus.FASTING;
+
+      // --- 1. Check Phase Completion ---
+      if (now >= endTime) {
+        const finishTime = endTime;
         const timeSinceFinish = now - finishTime;
         
-        // 1. Configure Notification based on finished phase
-        // Only show notification if the event happened VERY recently (e.g. last 1 minute).
-        // This prevents notification spam when the app "catches up" through multiple past phases
-        // after a user manually sets a start time far in the past.
+        // Only act if the event happened recently (prevent spam on catch-up)
         if (timeSinceFinish < 60 * 1000) {
-            if (isFastingPhase) {
-                setNotification({
-                    show: true,
-                    title: "🎉 禁食目标达成！",
-                    message: `恭喜！你已经完成了 ${userProfile.fastingGoal} 小时禁食。现在可以开始进食了。`,
-                    type: 'success'
-                });
-            } else {
-                setNotification({
-                    show: true,
-                    title: "🛑 进食窗口结束",
-                    message: "进食时间结束，请开始禁食。让身体休息一下吧！",
-                    type: 'warning'
-                });
-            }
+            const title = isFasting ? "🎉 禁食目标达成！" : "🛑 进食窗口结束";
+            const message = isFasting 
+                ? `恭喜！你已经完成了 ${userProfile.fastingGoal} 小时禁食。现在可以开始进食了。` 
+                : "进食时间结束，请开始禁食。让身体休息一下吧！";
+
+            setNotification({
+                show: true,
+                title: title,
+                message: message,
+                type: isFasting ? 'success' : 'warning'
+            });
             
-            // Auto-hide notification after 6 seconds
+            sendSystemNotification(title, message);
             setTimeout(() => setNotification(prev => ({...prev, show: false})), 6000);
         }
 
-        // 2. Determine next phase parameters
-        const nextStatus = isFastingPhase ? FastingStatus.EATING : FastingStatus.FASTING;
-        const nextDurationHours = isFastingPhase ? (24 - userProfile.fastingGoal) : userProfile.fastingGoal;
+        // Prepare next phase
+        const nextStatus = isFasting ? FastingStatus.EATING : FastingStatus.FASTING;
+        const nextDurationHours = isFasting ? (24 - userProfile.fastingGoal) : userProfile.fastingGoal;
         
-        // 3. Update History (only log completed fasting sessions for now)
+        // Update History
         let newHistory = fastingState.history;
-        if (isFastingPhase) {
+        if (isFasting) {
              newHistory = [...fastingState.history, {
-                start: fastingState.startTime!,
+                start: startTime,
                 end: finishTime,
-                durationMinutes: (finishTime - fastingState.startTime!) / (1000 * 60)
+                durationMinutes: (finishTime - startTime) / (1000 * 60)
             }];
         }
 
-        // 4. Switch State automatically
-        // CRITICAL: Set startTime to the finishTime of the previous phase to preserve timeline continuity.
-        // This prevents the "reset to now" bug when users log past activities.
+        // Switch State (preserve continuity)
         const nextStartTime = finishTime;
         setFastingState({
             status: nextStatus,
@@ -110,11 +135,45 @@ const App: React.FC = () => {
             endTime: nextStartTime + (nextDurationHours * 60 * 60 * 1000),
             history: newHistory
         });
+      } 
+      // --- 2. Check Progress Milestones ---
+      else {
+          // Milestone: 50% Progress
+          if (elapsed / totalDuration >= 0.5 && !milestones.halfway) {
+              setMilestones(prev => ({ ...prev, halfway: true }));
+              const title = isFasting ? "💪 坚持一半了！" : "⏳ 进食期过半";
+              const msg = isFasting ? "你做得很好，身体正在燃烧脂肪。" : "记得补充足够的水分和营养哦。";
+              
+              setNotification({
+                  show: true,
+                  title: title,
+                  message: msg,
+                  type: 'success'
+              });
+              sendSystemNotification(title, msg);
+              setTimeout(() => setNotification(prev => ({...prev, show: false})), 5000);
+          }
+
+          // Milestone: Last 1 Hour (only for durations > 2 hours)
+          if (remaining <= 3600000 && remaining > 0 && !milestones.lastHour && totalDuration > 7200000) {
+              setMilestones(prev => ({ ...prev, lastHour: true }));
+              const title = "⏰ 最后1小时";
+              const msg = isFasting ? "再坚持一下，马上就成功了！" : "即将进入禁食期，请安排好最后一餐。";
+              
+              setNotification({
+                  show: true,
+                  title: title,
+                  message: msg,
+                  type: 'warning'
+              });
+              sendSystemNotification(title, msg);
+              setTimeout(() => setNotification(prev => ({...prev, show: false})), 5000);
+          }
       }
     }, 1000);
 
     return () => clearInterval(checkTimer);
-  }, [fastingState, userProfile.fastingGoal]);
+  }, [fastingState, userProfile.fastingGoal, milestones]);
 
   const handleAddWeight = (weight: number) => {
     const today = new Date().toISOString().split('T')[0];
